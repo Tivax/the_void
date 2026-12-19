@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "ruptured_realms",
+  "version": "${version}",
+  "name": "Ruptured Realms",
+  "description": "The Void, its Lantern, and the banished.",
+  "authors": ["You"],
+  "license": "MIT",
+  "icon": "assets/ruptured_realms/icon.png",
+  "environment": "*",
+  "entrypoints": { "main": ["com.rupturedrealms.RupturedRealmsMod"] },
+  "depends": {
+    "fabricloader": ">=0.18.4",
+    "minecraft": "~26.1.2",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
