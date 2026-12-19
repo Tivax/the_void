@@ -9,7 +9,7 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
-/** Right-click (while held) on the player you're looking at to banish them to the Void. */
+/** Right-click (while held) on the player you're looking at to banish them; sneak + right-click pardons a banished player. */
 public class VoidLanternItem extends Item {
     private static final int COOLDOWN_TICKS = 20 * 3;
 
@@ -20,7 +20,8 @@ public class VoidLanternItem extends Item {
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
         if (level instanceof ServerLevel serverLevel && player instanceof ServerPlayer sp) {
-            if (Banishment.tryBanish(serverLevel, sp)) {
+            boolean done = sp.isShiftKeyDown() ? Banishment.tryPardon(serverLevel, sp) : Banishment.tryBanish(serverLevel, sp);
+            if (done) {
                 ItemStack stack = player.getItemInHand(hand);
                 player.getCooldowns().addCooldown(stack, COOLDOWN_TICKS);
                 return InteractionResult.SUCCESS;

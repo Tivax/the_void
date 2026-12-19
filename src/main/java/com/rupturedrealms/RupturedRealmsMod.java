@@ -37,7 +37,8 @@ public class RupturedRealmsMod implements ModInitializer {
                 .rarity(Rarity.EPIC)
                 .component(DataComponents.LORE, new ItemLore(List.of(
                         Component.literal("Carried: 20 hearts.").withStyle(ChatFormatting.GRAY),
-                        Component.literal("Held: right-click a player to banish them.").withStyle(ChatFormatting.DARK_PURPLE)
+                        Component.literal("Held: right-click a player to banish them.").withStyle(ChatFormatting.DARK_PURPLE),
+                        Component.literal("Sneak + right-click a banished player to pardon them.").withStyle(ChatFormatting.DARK_GRAY)
                 )));
         VOID_LANTERN = Registry.register(BuiltInRegistries.ITEM, LANTERN_KEY, new VoidLanternItem(props));
 

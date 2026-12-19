@@ -1,8 +1,13 @@
 package com.rupturedrealms;
 
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import com.google.gson.reflect.TypeToken;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.event.player.UseItemCallback;
+import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
@@ -22,20 +27,28 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
+import java.io.Reader;
+import java.io.Writer;
+import java.lang.reflect.Type;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Stage 1 rules:
  *  - Carrying the Void Lantern anywhere in the inventory: +20 max health (40 HP total).
  *  - Right-clicking a player with the lantern in hand banishes them to the Void.
+ *  - Sneak + right-click a banished player with the lantern pardons them (sends them back).
  *  - Banished players keep their inventory, can't use ender pearls / chorus fruit, and are pulled back
  *    into the Void if they somehow leave it.
  *  - Walking into the hidden portal region (config) sends them back to where they were banished from.
+ * Who is banished is saved in config/ruptured_realms_state.json, so it survives restarts.
  */
 public final class Banishment {
-    private static final String TAG_BANISHED = "rr_banished";
-    private static final String TAG_FROM = "rr_from|";
     private static final Identifier HEALTH_ID = Identifier.fromNamespaceAndPath(RupturedRealmsMod.MOD_ID, "void_lantern_health");
 
     private static final double MAX_RANGE = 40.0;
@@ -45,10 +58,43 @@ public final class Banishment {
     private static final double LANTERN_BONUS_HEALTH = 20.0;
     private static long ticks = 0;
 
+    /** Where a banished player was banished from. */
+    public static class From { public String dim = "minecraft:overworld"; public double x, y, z; }
+    private static final Map<UUID, From> BANISHED = new HashMap<>();
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+
     private Banishment() {}
 
-    // ---------------------------------------------------------------- state helpers
-    public static boolean isBanished(Player p) { return p.getTags().contains(TAG_BANISHED); }
+    // ---------------------------------------------------------------- saved state
+    private static Path stateFile() { return FabricLoader.getInstance().getConfigDir().resolve("ruptured_realms_state.json"); }
+
+    private static void loadState() {
+        try {
+            Path p = stateFile();
+            if (!Files.exists(p)) return;
+            Type type = new TypeToken<Map<String, From>>() {}.getType();
+            try (Reader r = Files.newBufferedReader(p)) {
+                Map<String, From> raw = GSON.fromJson(r, type);
+                if (raw == null) return;
+                for (var e : raw.entrySet()) BANISHED.put(UUID.fromString(e.getKey()), e.getValue());
+            }
+        } catch (Exception e) {
+            System.err.println("[ruptured_realms] Could not read banished list: " + e);
+        }
+    }
+
+    private static void saveState() {
+        try {
+            Map<String, From> raw = new HashMap<>();
+            for (var e : BANISHED.entrySet()) raw.put(e.getKey().toString(), e.getValue());
+            try (Writer w = Files.newBufferedWriter(stateFile())) { GSON.toJson(raw, w); }
+        } catch (Exception e) {
+            System.err.println("[ruptured_realms] Could not save banished list: " + e);
+        }
+    }
+
+    // ---------------------------------------------------------------- helpers
+    public static boolean isBanished(Player p) { return BANISHED.containsKey(p.getUUID()); }
 
     private static String dimName(ResourceKey<Level> key) {
         // ResourceKey#toString looks like: ResourceKey[minecraft:dimension / minecraft:overworld]
@@ -74,21 +120,27 @@ public final class Banishment {
         p.resetFallDistance();
     }
 
-    // ---------------------------------------------------------------- banish
-    public static boolean tryBanish(ServerLevel level, ServerPlayer banisher) {
-        Vec3 eye = banisher.getEyePosition();
-        Vec3 look = banisher.getLookAngle();
+    /** The closest player you're looking at (within range, with line of sight) that passes the filter. */
+    private static ServerPlayer findAimed(ServerLevel level, ServerPlayer looker, Predicate<ServerPlayer> filter) {
+        Vec3 eye = looker.getEyePosition();
+        Vec3 look = looker.getLookAngle();
         ServerPlayer best = null;
         double bestDist = Double.MAX_VALUE;
         for (ServerPlayer other : level.players()) {
-            if (other == banisher || !other.isAlive() || other.isSpectator() || isBanished(other)) continue;
+            if (other == looker || !other.isAlive() || other.isSpectator() || !filter.test(other)) continue;
             Vec3 to = other.getBoundingBox().getCenter().subtract(eye);
             double along = to.dot(look);
             if (along < 0 || along > MAX_RANGE) continue;
             if (to.subtract(look.scale(along)).length() > AIM_TOLERANCE) continue;
-            if (!banisher.hasLineOfSight(other)) continue;
+            if (!looker.hasLineOfSight(other)) continue;
             if (along < bestDist) { bestDist = along; best = other; }
         }
+        return best;
+    }
+
+    // ---------------------------------------------------------------- banish / pardon
+    public static boolean tryBanish(ServerLevel level, ServerPlayer banisher) {
+        ServerPlayer best = findAimed(level, banisher, p -> !isBanished(p));
         if (best == null) return false;
 
         MinecraftServer server = level.getServer();
@@ -98,10 +150,11 @@ public final class Banishment {
             return false;
         }
 
-        // remember where they came from, then flag them
-        for (String t : new ArrayList<>(best.getTags())) if (t.startsWith(TAG_FROM)) best.removeTag(t);
-        best.addTag(TAG_FROM + dimName(best.level().dimension()) + "|" + best.getX() + "|" + best.getY() + "|" + best.getZ());
-        best.addTag(TAG_BANISHED);
+        From from = new From();
+        from.dim = dimName(best.level().dimension());
+        from.x = best.getX(); from.y = best.getY(); from.z = best.getZ();
+        BANISHED.put(best.getUUID(), from);
+        saveState();
 
         level.sendParticles(ParticleTypes.REVERSE_PORTAL, best.getX(), best.getY(1.0), best.getZ(), 60, 0.4, 0.9, 0.4, 0.2);
         level.playSound(null, best.getX(), best.getY(), best.getZ(), SoundEvents.WITHER_SPAWN, SoundSource.PLAYERS, 1.0f, 0.6f);
@@ -113,32 +166,39 @@ public final class Banishment {
         return true;
     }
 
+    /** Sneak + right-click on a banished player (you must be able to see them). */
+    public static boolean tryPardon(ServerLevel level, ServerPlayer pardoner) {
+        ServerPlayer best = findAimed(level, pardoner, Banishment::isBanished);
+        if (best == null) return false;
+        returnFromVoid(level.getServer(), best);
+        tell(pardoner, "Pardoned " + best.getName().getString() + ".");
+        return true;
+    }
+
     // ---------------------------------------------------------------- return
     private static void returnFromVoid(MinecraftServer server, ServerPlayer p) {
-        String from = null;
-        for (String t : p.getTags()) if (t.startsWith(TAG_FROM)) { from = t; break; }
+        From from = BANISHED.get(p.getUUID());
 
         ServerLevel target = null; double x = 0, y = 0, z = 0;
         if (from != null) {
             try {
-                String[] parts = from.substring(TAG_FROM.length()).split("\\|");
-                target = server.getLevel(ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, Identifier.parse(parts[0])));
-                x = Double.parseDouble(parts[1]); y = Double.parseDouble(parts[2]); z = Double.parseDouble(parts[3]);
+                target = server.getLevel(ResourceKey.create(Registries.DIMENSION, Identifier.parse(from.dim)));
+                x = from.x; y = from.y; z = from.z;
             } catch (Exception e) { target = null; }
         }
         if (target == null) {
             RRConfig.Fallback f = RRConfig.get().fallbackReturn;
-            target = server.getLevel(ResourceKey.create(net.minecraft.core.registries.Registries.DIMENSION, Identifier.parse(f.dimension)));
+            target = server.getLevel(ResourceKey.create(Registries.DIMENSION, Identifier.parse(f.dimension)));
             x = f.x; y = f.y; z = f.z;
         }
         if (target == null) { tell(p, "[Ruptured Realms] Could not find a place to return you to; ask an admin."); return; }
 
-        // clear the flags FIRST so the "pull them back" check doesn't fire
-        p.removeTag(TAG_BANISHED);
-        for (String t : new ArrayList<>(p.getTags())) if (t.startsWith(TAG_FROM)) p.removeTag(t);
+        // clear the flag FIRST so the "pull them back" check doesn't fire
+        BANISHED.remove(p.getUUID());
+        saveState();
 
-        ServerLevel from0 = (ServerLevel) p.level();
-        from0.sendParticles(ParticleTypes.REVERSE_PORTAL, p.getX(), p.getY(1.0), p.getZ(), 60, 0.4, 0.9, 0.4, 0.2);
+        ServerLevel here = (ServerLevel) p.level();
+        here.sendParticles(ParticleTypes.REVERSE_PORTAL, p.getX(), p.getY(1.0), p.getZ(), 60, 0.4, 0.9, 0.4, 0.2);
         teleport(p, target, x, y, z);
         tell(p, "You escaped the Void.");
     }
@@ -165,6 +225,8 @@ public final class Banishment {
     }
 
     public static void register() {
+        loadState();
+
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             ticks++;
             if (ticks % 20 == 0) {
