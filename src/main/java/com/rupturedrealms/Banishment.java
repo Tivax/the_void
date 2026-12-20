@@ -216,6 +216,28 @@ public final class Banishment {
         }
     }
 
+    /** White particles along the portal box's corner columns and a ring at its base, for testing. */
+    private static void showPortalMarker(ServerPlayer viewer) {
+        if (!(viewer.level() instanceof ServerLevel level)) return;
+        RRConfig.Box b = RRConfig.get().portal;
+        double x0 = Math.min(b.x1, b.x2), x1 = Math.max(b.x1, b.x2) + 1;
+        double y0 = Math.min(b.y1, b.y2), y1 = Math.max(b.y1, b.y2) + 1;
+        double z0 = Math.min(b.z1, b.z2), z1 = Math.max(b.z1, b.z2) + 1;
+        for (double y = y0; y <= y1; y += 1.0) {
+            for (double[] c : new double[][] {{x0, z0}, {x1, z0}, {x0, z1}, {x1, z1}}) {
+                level.sendParticles(ParticleTypes.END_ROD, c[0], y, c[1], 1, 0, 0, 0, 0);
+            }
+        }
+        for (double x = x0; x <= x1; x += 1.0) {
+            level.sendParticles(ParticleTypes.END_ROD, x, y0 + 0.1, z0, 1, 0, 0, 0, 0);
+            level.sendParticles(ParticleTypes.END_ROD, x, y0 + 0.1, z1, 1, 0, 0, 0, 0);
+        }
+        for (double z = z0; z <= z1; z += 1.0) {
+            level.sendParticles(ParticleTypes.END_ROD, x0, y0 + 0.1, z, 1, 0, 0, 0, 0);
+            level.sendParticles(ParticleTypes.END_ROD, x1, y0 + 0.1, z, 1, 0, 0, 0, 0);
+        }
+    }
+
     private static boolean inPortal(ServerPlayer p) {
         RRConfig.Box b = RRConfig.get().portal;
         double x = p.getX(), y = p.getY(), z = p.getZ();
@@ -235,6 +257,7 @@ public final class Banishment {
             if (ticks % 5 == 0) {
                 for (ServerPlayer p : server.getPlayerList().getPlayers()) {
                     if (!isBanished(p) || !p.isAlive()) continue;
+                    if (ticks % 20 == 0 && RRConfig.get().showPortalParticles && inVoid(p)) showPortalMarker(p);
                     if (!inVoid(p)) {
                         // they left the Void (nether portal, respawn, join...): put them back
                         ServerLevel voidLevel = server.getLevel(RupturedRealmsMod.THE_VOID);

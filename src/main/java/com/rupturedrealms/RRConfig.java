@@ -16,6 +16,9 @@ public final class RRConfig {
     public static class Box { public int x1 = -2, y1 = 0, z1 = 20, x2 = 2, y2 = 4, z2 = 24; }
     public static class Fallback { public String dimension = "minecraft:overworld"; public double x = 0.5, y = 100.0, z = 0.5; }
 
+    /** TEST AID: shows white particles around the portal box to banished players. Set to false once your HQ portal is built. */
+    public boolean showPortalParticles = true;
+
     public Pos voidSpawn = new Pos();
     public Box portal = new Box();
     /** Used only if a banished player has no saved "banished from" location. */
